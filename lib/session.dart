@@ -163,7 +163,7 @@ class HostSession extends Session {
 
   @override
   void setDiff(int d) {
-    cfg.diff = d.clamp(0, 2).toInt();
+    cfg.diff = d.clamp(0, kDiffNames.length - 1).toInt();
     _cfgChanged();
   }
 
@@ -305,7 +305,7 @@ class HostSession extends Session {
       for (final c in cars) {
         if (c.humanId == id) {
           final s = m['s'];
-          c.inSteer = s is num ? s.toDouble() : 0.0;
+          c.inSteer = s is num ? s.toDouble().clamp(-1.0, 1.0).toDouble() : 0.0;
           c.inBrake = m['b'] == 1;
           _lastInput[id] = _now;
         }
@@ -334,6 +334,7 @@ class HostSession extends Session {
           c.isBot = true;
           c.humanId = -1;
           c.skill = kDiffSkill[cfg.diff];
+          c.level = cfg.diff;
         }
       }
       humans.removeWhere((PlayerInfo h) => h.id == id);
@@ -444,6 +445,7 @@ class HostSession extends Session {
       used.add(col);
       final c = Car(list.length, kBotNames[i % kBotNames.length], col, isBot: true, humanId: -1);
       c.skill = kDiffSkill[cfg.diff] * (0.97 + 0.03 * _rnd.nextDouble());
+      c.level = cfg.diff;
       list.add(c);
     }
     placeOnGrid(tr, list, _rnd);
@@ -802,11 +804,14 @@ class ClientSession extends Session {
     final go = phase == RacePhase.racing;
     final mine = myCar;
     _sendAcc += dt;
-    if (_inSteer != _lastSentSteer || _inBrake != _lastSentBrake || _sendAcc >= 0.1) {
+    // Send the analog stick value (not just -1/0/1) so the host steers this
+    // car exactly like the local prediction does.
+    final moved = (_inSteer - _lastSentSteer).abs() >= 0.03 || _inBrake != _lastSentBrake;
+    if ((moved && _sendAcc >= 0.03) || _sendAcc >= 0.1) {
       _sendAcc = 0;
       _lastSentSteer = _inSteer;
       _lastSentBrake = _inBrake;
-      _send(<String, dynamic>{'t': 'in', 's': _inSteer.round(), 'b': _inBrake ? 1 : 0});
+      _send(<String, dynamic>{'t': 'in', 's': (_inSteer * 100).round() / 100, 'b': _inBrake ? 1 : 0});
     }
     if (mine != null) {
       mine.inSteer = _inSteer;

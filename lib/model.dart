@@ -1,7 +1,7 @@
 import 'dart:ui' show Color;
 
 const int kMaxCars = 6;
-const int kTrackCount = 4;
+const int kTrackCount = 12;
 const int kDiscoveryPort = 45454;
 const int kGamePort = 45455;
 
@@ -18,8 +18,8 @@ const List<Color> kPalette = <Color>[
 
 const List<String> kColorNames = <String>['Red', 'Blue', 'Green', 'Yellow', 'Orange', 'Purple', 'Pink', 'Teal'];
 const List<String> kBotNames = <String>['Turbo', 'Dusty', 'Blaze', 'Nitro', 'Rusty', 'Zippy'];
-const List<String> kDiffNames = <String>['Easy', 'Normal', 'Hard'];
-const List<double> kDiffSkill = <double>[0.82, 0.90, 0.97];
+const List<String> kDiffNames = <String>['Easy', 'Normal', 'Hard', 'Expert'];
+const List<double> kDiffSkill = <double>[0.82, 0.90, 0.97, 0.985];
 
 enum RacePhase { countdown, racing, finished }
 
@@ -62,8 +62,8 @@ class RaceConfig {
     if (diff < 0) {
       diff = 0;
     }
-    if (diff > 2) {
-      diff = 2;
+    if (diff > kDiffNames.length - 1) {
+      diff = kDiffNames.length - 1;
     }
   }
 }

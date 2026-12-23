@@ -1,5 +1,4 @@
 import 'dart:math' as math;
-import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
@@ -247,7 +246,7 @@ class _MenuScreenState extends State<MenuScreen> {
                     title: 'HOW TO PLAY',
                     child: Text(
                       'One phone turns on its hotspot and taps Host. Everyone else connects to that Wi-Fi and taps Join. '
-                      'Drag the joystick to steer - pull it back to brake. Gas is automatic.',
+                      'Drag the joystick to steer - pull it back to brake. Steer hard at speed to drift. Gas is automatic.',
                       style: kMutedStyle,
                     ),
                   ),
@@ -852,16 +851,21 @@ class _RaceScreenState extends State<RaceScreen> with SingleTickerProviderStateM
   late final Ticker _ticker;
   final ValueNotifier<int> _frame = ValueNotifier<int>(0);
   final ValueNotifier<Hud> _hud = ValueNotifier<Hud>(const Hud());
-  ui.Image? _bg;
-  bool _bgStarted = false;
+  final DriftFx _fx = DriftFx();
+  Track? _fxTrack;
   Duration _last = Duration.zero;
   bool _skip = false;
   double _steer = 0;
   bool _brake = false;
 
-  static const double _joyRadius = 58;
+  static const double _joyRadius = 66;
   static const double _joyZoneTop = 140;
   static const double _joyBrakeThreshold = 0.45;
+  // Steering response: a small dead zone around the centre and a gentle curve
+  // so small thumb movements give fine, precise steering while a full pull
+  // still gives full lock (and a drift at speed).
+  static const double _joyDead = 0.07;
+  static const double _joyExpo = 1.3;
   int? _joyPointer;
   Offset _joyBase = Offset.zero;
   final ValueNotifier<_JoyState> _joyVis = ValueNotifier<_JoyState>(const _JoyState());
@@ -873,44 +877,11 @@ class _RaceScreenState extends State<RaceScreen> with SingleTickerProviderStateM
   }
 
   @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (!_bgStarted) {
-      _bgStarted = true;
-      final size = MediaQuery.sizeOf(context);
-      final dpr = MediaQuery.devicePixelRatioOf(context);
-      // Render the cached track texture at (roughly) the same pixel density
-      // the zoomed-in chase camera will display it at, so it stays sharp up
-      // close instead of the old whole-track resolution going blurry.
-      final camScale = size.height / kCameraViewH;
-      final cap = Settings.lowFps ? 1.5 : 2.0;
-      final scale = (camScale * dpr).clamp(0.6, cap).toDouble();
-      _loadBg(scale);
-    }
-  }
-
-  Future<void> _loadBg(double scale) async {
-    final tr = widget.session.track;
-    if (tr == null) {
-      return;
-    }
-    final img = await renderTrackImage(tr, scale);
-    if (!mounted) {
-      img.dispose();
-      return;
-    }
-    setState(() {
-      _bg = img;
-    });
-  }
-
-  @override
   void dispose() {
     _ticker.dispose();
     _frame.dispose();
     _hud.dispose();
     _joyVis.dispose();
-    _bg?.dispose();
     super.dispose();
   }
 
@@ -923,6 +894,12 @@ class _RaceScreenState extends State<RaceScreen> with SingleTickerProviderStateM
     final s = widget.session;
     s.setInput(_steer, _brake);
     s.update(dt);
+    final tr = s.track;
+    if (tr != _fxTrack) {
+      _fxTrack = tr;
+      _fx.reset();
+    }
+    _fx.update(dt, s.cars, smoke: !Settings.lowFps);
     if (Settings.lowFps) {
       _skip = !_skip;
       if (_skip) {
@@ -987,8 +964,16 @@ class _RaceScreenState extends State<RaceScreen> with SingleTickerProviderStateM
     if (dist > _joyRadius) {
       d = d * (_joyRadius / dist);
     }
-    _steer = (d.dx / _joyRadius).clamp(-1.0, 1.0).toDouble();
-    _brake = d.dy > _joyRadius * _joyBrakeThreshold;
+    final raw = (d.dx / _joyRadius).clamp(-1.0, 1.0).toDouble();
+    final mag = raw.abs();
+    double eased = 0;
+    if (mag > _joyDead) {
+      eased = math.pow((mag - _joyDead) / (1 - _joyDead), _joyExpo).toDouble();
+    }
+    _steer = raw < 0 ? -eased : eased;
+    // brake only when the pull is mostly downward, so a hard sideways pull
+    // with a slightly sloppy thumb does not brake in the middle of a drift
+    _brake = d.dy > _joyRadius * _joyBrakeThreshold && d.dy > d.dx.abs() * 0.5;
     _joyVis.value = _JoyState(active: true, base: _joyBase, knob: d, brake: _brake);
   }
 
@@ -1105,7 +1090,7 @@ class _RaceScreenState extends State<RaceScreen> with SingleTickerProviderStateM
         child: Stack(
           fit: StackFit.expand,
           children: <Widget>[
-            RepaintBoundary(child: CustomPaint(painter: RacePainter(s, _bg, _frame))),
+            RepaintBoundary(child: CustomPaint(painter: RacePainter(s, _fx, _frame))),
             Positioned.fill(
               child: IgnorePointer(
                 child: ValueListenableBuilder<_JoyState>(

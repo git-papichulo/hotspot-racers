@@ -12,6 +12,28 @@ const double kOffroad = 0.55;
 const double kCarRadius = 16;
 const double kStep = 1 / 60.0;
 
+// Steering feel: the wheel follows the stick smoothly, and turns a little
+// less at top speed so the car is easier to place on fast sections.
+const double kSteerSmooth = 12;
+
+// Drifting: steering hard at speed on the road lets the rear slide. The car
+// rotates faster, keeps more speed through the corner, and grip comes back
+// as soon as the stick eases off.
+const double kDriftOn = 0.72;
+const double kDriftOff = 0.52;
+const double kDriftMinSpeed = 140;
+const double kDriftGrip = 4.4;
+const double kDriftTurn = 1.5;
+const double kDriftDrag = 0.04;
+const double kDriftScrub = 0.05;
+
+// Cornering limits (sideways acceleration, world units / s^2). Tyres hold a
+// tight corner only up to a speed; sliding the rear (drift) raises that limit,
+// so a drift is the fast way through a sharp turn and a gentle line is the
+// fast way through a wide one.
+const double kGripLat = 400;
+const double kDriftLat = 760;
+
 class Car {
   final int slot;
   String name;
@@ -37,13 +59,22 @@ class Car {
   int place = 1;
 
   double skill = 1.0;
+  double boost = 1.0;
+  int level = 1;
+  double drift = 0;
   double lane = 0;
   double laneTimer = 0;
+  double avoid = 0;
+  double stuckT = 0;
+  double reverseT = 0;
   final math.Random rnd = math.Random();
 
   Car(this.slot, this.name, this.color, {this.isBot = false, this.humanId = -1});
 
   double get speed => math.sqrt(vx * vx + vy * vy);
+
+  /// Sideways speed relative to where the car points (used for drift effects).
+  double get slide => -vx * math.sin(a) + vy * math.cos(a);
 }
 
 void locateCar(Track t, Car c) {
@@ -90,37 +121,58 @@ void snapToTrack(Track t, Car c) {
 }
 
 void stepCar(Car c, double dt, Track tr, bool go) {
-  c.steer += (c.inSteer - c.steer) * math.min(1.0, 10 * dt);
+  c.steer += (c.inSteer - c.steer) * math.min(1.0, kSteerSmooth * dt);
   final spd0 = math.sqrt(c.vx * c.vx + c.vy * c.vy);
   double fx = math.cos(c.a);
   double fy = math.sin(c.a);
   double vf = c.vx * fx + c.vy * fy;
+  final onRoad = c.dist <= kRoadHalf + 6;
+
+  // drift: hard steering at speed on the road lets the rear slide
+  final double th = c.drift > 0.5 ? kDriftOff : kDriftOn;
+  final bool want = go && vf > 0 && spd0 >= kDriftMinSpeed && c.steer.abs() >= th && c.dist <= kRoadHalf + kCurb + 20;
+  c.drift += ((want ? 1.0 : 0.0) - c.drift) * math.min(1.0, (want ? 7.0 : 6.0) * dt);
+  if (c.drift < 0.001) {
+    c.drift = 0;
+  }
+
   if (go) {
-    final turn = c.steer * kTurnRate * math.min(1.0, spd0 / 130.0) * (vf >= 0 ? 1.0 : -1.0);
-    c.a += turn * dt;
+    final lowSpeed = math.min(1.0, spd0 / 130.0);
+    final spdSafe = math.max(spd0, 60.0);
+    final rateGrip = math.min(kTurnRate * lowSpeed, kGripLat / spdSafe);
+    final rateDrift = math.min(kTurnRate * kDriftTurn * lowSpeed, kDriftLat / spdSafe);
+    final rate = rateGrip + (rateDrift - rateGrip) * c.drift;
+    c.a += c.steer * rate * (vf >= 0 ? 1.0 : -1.0) * dt;
   }
   fx = math.cos(c.a);
   fy = math.sin(c.a);
   vf = c.vx * fx + c.vy * fy;
   double vl = -c.vx * fy + c.vy * fx;
-  final onRoad = c.dist <= kRoadHalf + 6;
-  final vmax = kMaxSpeed * (onRoad ? 1.0 : kOffroad) * c.skill;
+  final vmax = kMaxSpeed * (onRoad ? 1.0 : kOffroad) * c.skill * c.boost;
+  final sp = math.sqrt(vf * vf + vl * vl);
   if (go) {
     if (c.inBrake) {
       vf -= kBrake * dt;
       if (vf < -70) {
         vf = -70;
       }
-    } else if (vf < vmax) {
-      vf = math.min(vmax, vf + kAccel * dt);
+    } else if (sp < vmax) {
+      final lim2 = vmax * vmax - vl * vl;
+      final lim = lim2 > 0 ? math.sqrt(lim2) : 0.0;
+      vf = math.min(vf + kAccel * dt, lim);
     } else {
-      vf -= (vf - vmax) * math.min(1.0, 3.0 * dt);
+      vf -= (sp - vmax) * math.min(1.0, 3.0 * dt);
     }
   } else {
     vf *= math.max(0.0, 1 - 4 * dt);
   }
-  vf -= vf * c.steer.abs() * 0.30 * dt;
-  vl *= math.exp(-kGrip * dt);
+  final drag = 0.30 + (kDriftDrag - 0.30) * c.drift;
+  vf -= vf * c.steer.abs() * drag * dt;
+  final grip = kGrip + (kDriftGrip - kGrip) * c.drift;
+  vl *= math.exp(-grip * dt);
+  if (c.drift > 0.01 && vf > 0) {
+    vf = math.max(0.0, vf - vl.abs() * kDriftScrub * c.drift * dt);
+  }
   c.vx = fx * vf - fy * vl;
   c.vy = fy * vf + fx * vl;
   c.x += c.vx * dt;
@@ -164,7 +216,32 @@ void stepCar(Car c, double dt, Track tr, bool go) {
   }
 }
 
-void botControl(Car c, Track tr, double dt) {
+/// Dispatches to the bot driver for the car's skill level and adds a simple
+/// "back out when stuck" recovery.
+void botControl(Car c, Track tr, double dt, List<Car> cars) {
+  final spd = c.speed;
+  if (spd < 20) {
+    c.stuckT += dt;
+  } else {
+    c.stuckT = math.max(0.0, c.stuckT - 2 * dt);
+  }
+  if (c.stuckT > 1.3) {
+    c.stuckT = 0;
+    c.reverseT = 0.9;
+  }
+  if (c.level >= 3) {
+    expertControl(c, tr, dt, cars);
+  } else {
+    _classicControl(c, tr, dt);
+  }
+  if (c.reverseT > 0) {
+    c.reverseT -= dt;
+    c.inBrake = true;
+    c.inSteer = -c.inSteer;
+  }
+}
+
+void _classicControl(Car c, Track tr, double dt) {
   final n = tr.count;
   final spd = c.speed;
   c.laneTimer -= dt;
@@ -183,6 +260,48 @@ void botControl(Car c, Track tr, double dt) {
   c.inSteer = (diff * 2.4).clamp(-1.0, 1.0).toDouble();
   final vs = tr.safe[c.idx] * c.skill;
   c.inBrake = spd > vs * 1.08;
+}
+
+/// Expert driver: follows the racing line, brakes to the planned speed
+/// profile, drifts through the tight corners and goes around slower cars.
+void expertControl(Car c, Track tr, double dt, List<Car> cars) {
+  final n = tr.count;
+  final spd = c.speed;
+  final idx = c.idx;
+  final look = 62 + spd * 0.19;
+  final li = (idx + (look / tr.ds).round()) % n;
+  final fx = math.cos(c.a);
+  final fy = math.sin(c.a);
+  double push = 0;
+  for (final o in cars) {
+    if (identical(o, c) || o.finished) {
+      continue;
+    }
+    final dx = o.x - c.x;
+    final dy = o.y - c.y;
+    final ahead = dx * fx + dy * fy;
+    if (ahead < 6 || ahead > 100) {
+      continue;
+    }
+    final lat = -dx * fy + dy * fx;
+    if (lat.abs() > 36) {
+      continue;
+    }
+    push += (lat >= 0 ? -1.0 : 1.0) * (1.0 - ahead / 100.0);
+  }
+  final want = (push * 46).clamp(-46.0, 46.0).toDouble();
+  c.avoid += (want - c.avoid) * math.min(1.0, 5.0 * dt);
+  final off = (tr.loff[li] + c.avoid).clamp(-(kRoadHalf - 18), kRoadHalf - 18).toDouble();
+  final nx = -math.sin(tr.ang[li]);
+  final ny = math.cos(tr.ang[li]);
+  final tx = tr.px[li] + nx * off;
+  final ty = tr.py[li] + ny * off;
+  final desired = math.atan2(ty - c.y, tx - c.x);
+  final diff = wrapPi(desired - c.a);
+  c.inSteer = (diff * 2.6).clamp(-1.0, 1.0).toDouble();
+  final lead = (spd * 0.10 / tr.ds).round() + 1;
+  final vt = tr.lvel[(idx + lead) % n] * c.skill * c.boost;
+  c.inBrake = spd > vt * 1.03;
 }
 
 void placeOnGrid(Track t, List<Car> cars, math.Random rnd) {
@@ -242,9 +361,20 @@ class RaceSim {
       clock += dt;
     }
     final go = phase == RacePhase.racing;
+    double lead = -1;
     for (final c in cars) {
+      if (!c.isBot && c.progress > lead) {
+        lead = c.progress;
+      }
+    }
+    for (final c in cars) {
+      if (c.isBot && c.level >= 3 && lead >= 0) {
+        c.boost = 1.0 + 0.025 * ((lead - c.progress - 120) / 500).clamp(0.0, 1.0);
+      } else {
+        c.boost = 1.0;
+      }
       if (go && (c.isBot || c.finished)) {
-        botControl(c, track, dt);
+        botControl(c, track, dt, cars);
       }
       stepCar(c, dt, track, go);
       if (go && !c.finished && c.crossings > laps) {
